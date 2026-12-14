@@ -16,7 +16,6 @@ from models.schemas import (
     ForgotPasswordRequest,
     LoginRequest,
     ProjectAssignmentSummary,
-    RefreshRequest,
     ResetPasswordRequest,
     TokenResponse,
     UserResponse,
@@ -102,9 +101,9 @@ def login_user(data: LoginRequest) -> TokenResponse:
         return _issue_token_pair(cursor, user_row)
 
 
-def refresh_tokens(data: RefreshRequest) -> TokenResponse:
+def refresh_tokens(refresh_token: str) -> TokenResponse:
     try:
-        payload = decode_refresh_token(data.refresh_token)
+        payload = decode_refresh_token(refresh_token)
         if payload.get("type") != "refresh":
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token type."
@@ -120,7 +119,7 @@ def refresh_tokens(data: RefreshRequest) -> TokenResponse:
         cursor = conn.cursor()
         cursor.execute(
             "SELECT * FROM tokens WHERE refresh_token = ? AND user_id = ?",
-            (data.refresh_token, user_id),
+            (refresh_token, user_id),
         )
         token_row = cursor.fetchone()
 
