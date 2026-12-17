@@ -1,0 +1,670 @@
+================================================================================
+EMPLOYEE TIMESHEET MANAGEMENT SYSTEM
+Complete API Endpoint Reference & Frontend Interceptor Architecture Guide
+Base URL: http://localhost:8000/api/v1
+Frontend URL: http://localhost:5173
+Authentication: Bearer JWT (Access Token in memory) + HttpOnly Cookie (Refresh Token)
+================================================================================
+
+
+================================================================================
+PART 1: AVAILABLE API ENDPOINTS (CALL, SUCCESS RESPONSE, FAILURE RESPONSES)
+================================================================================
+
+--------------------------------------------------------------------------------
+1. HEALTH CHECK
+--------------------------------------------------------------------------------
+Endpoint : GET /api/v1/
+Auth     : Public (No token required)
+
+Sample Call:
+  curl -X GET http://localhost:8000/api/v1/
+
+Sample Success Response (200 OK):
+  {
+    "status": "ok",
+    "message": "Server is running"
+  }
+
+Sample Failure Response:
+  None (unless server is offline / unreachable).
+
+
+--------------------------------------------------------------------------------
+2. LOGIN
+--------------------------------------------------------------------------------
+Endpoint : POST /api/v1/auth/login
+Auth     : Public (authenticated: false | skipAuth: true)
+
+Sample Call:
+  curl -i -X POST http://localhost:8000/api/v1/auth/login \
+    -H "Content-Type: application/json" \
+    -d '{
+      "email": "admin@example.com",
+      "password": "<your-password>"
+    }'
+
+Sample Success Response (200 OK):
+  Response Header:
+    Set-Cookie: refresh_token=eyJhbGciOiJIUzI1NiIs...; HttpOnly; Max-Age=604800; Path=/; SameSite=lax
+  Response Body:
+    {
+      "access_token": "eyJhbGciOiJIUzI1NiIs...",
+      "token_type": "bearer",
+      "expires_in_minutes": 15,
+      "user": {
+        "id": 1,
+        "name": "System Admin",
+        "email": "admin@example.com",
+        "role": "ADMIN",
+        "is_active": true,
+        "must_change_password": false,
+        "has_recovery_code": true,
+        "created_at": "2026-12-14T10:00:00+00:00",
+        "updated_at": "2026-12-14T10:00:00+00:00",
+        "assignment": null
+      }
+    }
+
+Sample Failure Responses:
+  401 Unauthorized (Wrong email or password):
+    {
+      "detail": "Invalid email or password."
+    }
+
+  403 Forbidden (Deactivated account):
+    {
+      "detail": "Account is deactivated."
+    }
+
+  422 Unprocessable Entity (Invalid email format / empty password):
+    {
+      "detail": [
+        {
+          "loc": ["body", "email"],
+          "msg": "value is not a valid email address",
+          "type": "value_error"
+        }
+      ]
+    }
+
+
+--------------------------------------------------------------------------------
+3. REFRESH TOKEN (SILENT ROTATION)
+--------------------------------------------------------------------------------
+Endpoint : POST /api/v1/auth/refresh
+Auth     : HttpOnly Cookie (`refresh_token`) automatically sent by browser
+
+Sample Call:
+  curl -i -X POST http://localhost:8000/api/v1/auth/refresh \
+    -b "refresh_token=eyJhbGciOiJIUzI1NiIs..."
+
+Sample Success Response (200 OK):
+  Response Header:
+    Set-Cookie: refresh_token=eyJhbGciOiJIUzI1NiIsNEW...; HttpOnly; Max-Age=604800; Path=/; SameSite=lax
+  Response Body:
+    {
+      "access_token": "eyJhbGciOiJIUzI1NiIsNEW...",
+      "token_type": "bearer",
+      "expires_in_minutes": 15,
+      "user": {
+        "id": 1,
+        "name": "System Admin",
+        "email": "admin@example.com",
+        "role": "ADMIN",
+        "is_active": true,
+        "must_change_password": false,
+        "has_recovery_code": true,
+        "created_at": "2026-12-14T10:00:00+00:00",
+        "updated_at": "2026-12-14T10:00:00+00:00",
+        "assignment": null
+      }
+    }
+
+Sample Failure Responses:
+  401 Unauthorized (No cookie sent):
+    {
+      "detail": "Missing refresh token cookie."
+    }
+
+  401 Unauthorized (Expired / malformed JWT):
+    {
+      "detail": "Invalid or expired refresh token."
+    }
+
+  401 Unauthorized (Replayed / already rotated token):
+    {
+      "detail": "Refresh token has been revoked."
+    }
+
+  401 Unauthorized (Cookie expired in DB):
+    {
+      "detail": "Refresh token expired."
+    }
+
+
+--------------------------------------------------------------------------------
+4. LOGOUT
+--------------------------------------------------------------------------------
+Endpoint : POST /api/v1/auth/logout
+Auth     : Bearer Access Token required
+
+Sample Call:
+  curl -i -X POST http://localhost:8000/api/v1/auth/logout \
+    -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIs..."
+
+Sample Success Response (200 OK):
+  Response Header:
+    Set-Cookie: refresh_token=""; Max-Age=0; Path=/
+  Response Body:
+    {
+      "message": "Logged out successfully."
+    }
+
+Sample Failure Response:
+  401 Unauthorized (Missing or expired access token):
+    {
+      "detail": "Invalid or expired access token."
+    }
+
+
+--------------------------------------------------------------------------------
+5. GET PROFILE
+--------------------------------------------------------------------------------
+Endpoint : GET /api/v1/auth/profile
+Auth     : Bearer Access Token required
+
+Sample Call:
+  curl -X GET http://localhost:8000/api/v1/auth/profile \
+    -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIs..."
+
+Sample Success Response (200 OK):
+  {
+    "id": 2,
+    "name": "Priya Manager",
+    "email": "pm@example.com",
+    "role": "PROJECT_MANAGER",
+    "is_active": true,
+    "must_change_password": false,
+    "has_recovery_code": true,
+    "created_at": "2026-12-14T11:00:00+00:00",
+    "updated_at": "2026-12-14T11:05:00+00:00",
+    "assignment": null
+  }
+
+Sample Failure Responses:
+  401 Unauthorized:
+    {
+      "detail": "Invalid or expired access token."
+    }
+
+  404 Not Found:
+    {
+      "detail": "User not found."
+    }
+
+
+--------------------------------------------------------------------------------
+6. RESET PASSWORD (AUTHENTICATED / FIRST-LOGIN ENROLLMENT)
+--------------------------------------------------------------------------------
+Endpoint : POST /api/v1/auth/reset-password
+Auth     : Bearer Access Token required
+
+Sample Call A (First-time change — no recovery_code yet):
+  curl -X POST http://localhost:8000/api/v1/auth/reset-password \
+    -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIs..." \
+    -H "Content-Type: application/json" \
+    -d '{
+      "current_password": "<your-current-password>",
+      "new_password": "<your-new-password>"
+    }'
+
+Sample Success Response A (200 OK — First-time enrollment returns 6-digit PIN once):
+  {
+    "message": "Password updated successfully. Please log in again.",
+    "recovery_code": "482910",
+    "notice": "Save this recovery code securely; it will not be shown again."
+  }
+
+Sample Call B (Subsequent change — recovery_code required):
+  curl -X POST http://localhost:8000/api/v1/auth/reset-password \
+    -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIs..." \
+    -H "Content-Type: application/json" \
+    -d '{
+      "current_password": "<your-current-password>",
+      "new_password": "<your-new-password>",
+      "recovery_code": "482910"
+    }'
+
+Sample Success Response B (200 OK):
+  {
+    "message": "Password updated successfully. Please log in again."
+  }
+
+Sample Failure Responses:
+  400 Bad Request (Wrong current password):
+    {
+      "detail": "Current password is incorrect."
+    }
+
+  400 Bad Request (Missing or wrong 6-digit PIN for enrolled account):
+    {
+      "detail": "Valid recovery code is required to change password."
+    }
+
+  422 Unprocessable Entity (New password equals current password or fails strength):
+    {
+      "detail": [
+        {
+          "loc": ["body"],
+          "msg": "Value error, New password must be different from current password.",
+          "type": "value_error"
+        }
+      ]
+    }
+
+
+--------------------------------------------------------------------------------
+7. FORGOT PASSWORD (PUBLIC)
+--------------------------------------------------------------------------------
+Endpoint : POST /api/v1/auth/forgot-password
+Auth     : Public (authenticated: false | skipAuth: true)
+
+Sample Call:
+  curl -X POST http://localhost:8000/api/v1/auth/forgot-password \
+    -H "Content-Type: application/json" \
+    -d '{
+      "email": "pm@example.com",
+      "recovery_code": "482910",
+      "new_password": "<your-new-password>"
+    }'
+
+Sample Success Response (200 OK — Always generic to prevent user enumeration):
+  {
+    "message": "If the email and recovery code are valid, the password has been reset."
+  }
+
+Sample Failure Response:
+  422 Unprocessable Entity (PIN not 6 digits or weak password):
+    {
+      "detail": [
+        {
+          "loc": ["body", "recovery_code"],
+          "msg": "String should match pattern '^\\d{6}$'",
+          "type": "string_pattern_mismatch"
+        }
+      ]
+    }
+
+
+--------------------------------------------------------------------------------
+8. CREATE USER (ADMIN ONLY)
+--------------------------------------------------------------------------------
+Endpoint : POST /api/v1/users/
+Auth     : Bearer Access Token required (ADMIN role only)
+
+Sample Call (Project Manager / Admin):
+  curl -X POST http://localhost:8000/api/v1/users/ \
+    -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIs..." \
+    -H "Content-Type: application/json" \
+    -d '{
+      "name": "Priya Manager",
+      "email": "pm@example.com",
+      "password": "<temporary-password>",
+      "role": "PROJECT_MANAGER"
+    }'
+
+Sample Success Response (201 Created):
+  {
+    "id": 2,
+    "name": "Priya Manager",
+    "email": "pm@example.com",
+    "role": "PROJECT_MANAGER",
+    "is_active": true,
+    "must_change_password": true,
+    "has_recovery_code": false,
+    "created_at": "2026-12-14T11:00:00+00:00",
+    "updated_at": "2026-12-14T11:00:00+00:00",
+    "assignment": null
+  }
+
+Sample Failure Responses:
+  400 Bad Request (Duplicate email):
+    {
+      "detail": "Email is already registered."
+    }
+
+  403 Forbidden (Caller is not ADMIN):
+    {
+      "detail": "Admin privileges required."
+    }
+
+  422 Unprocessable Entity (EMPLOYEE missing project_id or non-EMPLOYEE passing project_id):
+    {
+      "detail": [
+        {
+          "loc": ["body"],
+          "msg": "Value error, EMPLOYEE accounts must include a project_id at creation.",
+          "type": "value_error"
+        }
+      ]
+    }
+
+
+--------------------------------------------------------------------------------
+9. LIST USERS (ADMIN ONLY)
+--------------------------------------------------------------------------------
+Endpoint : GET /api/v1/users/
+Query    : ?role=PROJECT_MANAGER&is_active=true&search=priya&skip=0&limit=50
+Auth     : Bearer Access Token required (ADMIN role only)
+
+Sample Call:
+  curl -X GET "http://localhost:8000/api/v1/users/?role=PROJECT_MANAGER&is_active=true" \
+    -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIs..."
+
+Sample Success Response (200 OK):
+  [
+    {
+      "id": 2,
+      "name": "Priya Manager",
+      "email": "pm@example.com",
+      "role": "PROJECT_MANAGER",
+      "is_active": true,
+      "must_change_password": false,
+      "has_recovery_code": true,
+      "created_at": "2026-12-14T11:00:00+00:00",
+      "updated_at": "2026-12-14T11:05:00+00:00",
+      "assignment": null
+    }
+  ]
+
+Sample Failure Response:
+  403 Forbidden (Caller is not ADMIN):
+    {
+      "detail": "Admin privileges required."
+    }
+
+
+--------------------------------------------------------------------------------
+10. GET USER BY ID
+--------------------------------------------------------------------------------
+Endpoint : GET /api/v1/users/{user_id}
+Auth     : Bearer Access Token (ADMIN or owner of user_id)
+
+Sample Call:
+  curl -X GET http://localhost:8000/api/v1/users/2 \
+    -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIs..."
+
+Sample Success Response (200 OK):
+  {
+    "id": 2,
+    "name": "Priya Manager",
+    "email": "pm@example.com",
+    "role": "PROJECT_MANAGER",
+    "is_active": true,
+    "must_change_password": false,
+    "has_recovery_code": true,
+    "created_at": "2026-12-14T11:00:00+00:00",
+    "updated_at": "2026-12-14T11:05:00+00:00",
+    "assignment": null
+  }
+
+Sample Failure Responses:
+  403 Forbidden (Non-admin viewing another user):
+    {
+      "detail": "Not authorized to view this user."
+    }
+
+  404 Not Found:
+    {
+      "detail": "User not found."
+    }
+
+
+--------------------------------------------------------------------------------
+11. UPDATE USER (ADMIN ONLY)
+--------------------------------------------------------------------------------
+Endpoint : PUT /api/v1/users/{user_id}
+Auth     : Bearer Access Token required (ADMIN role only)
+
+Sample Call:
+  curl -X PUT http://localhost:8000/api/v1/users/2 \
+    -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIs..." \
+    -H "Content-Type: application/json" \
+    -d '{
+      "name": "Priya Senior Manager",
+      "is_active": true
+    }'
+
+Sample Success Response (200 OK):
+  {
+    "id": 2,
+    "name": "Priya Senior Manager",
+    "email": "pm@example.com",
+    "role": "PROJECT_MANAGER",
+    "is_active": true,
+    "must_change_password": false,
+    "has_recovery_code": true,
+    "created_at": "2026-12-14T11:00:00+00:00",
+    "updated_at": "2026-12-14T12:00:00+00:00",
+    "assignment": null
+  }
+
+Sample Failure Responses:
+  400 Bad Request (Admin tries to deactivate themselves):
+    {
+      "detail": "Admin cannot deactivate their own account."
+    }
+
+  400 Bad Request (Demoting PM who owns active projects):
+    {
+      "detail": "Cannot change role while user manages active projects."
+    }
+
+
+--------------------------------------------------------------------------------
+12. ACTIVATE / DEACTIVATE USER (ADMIN ONLY)
+--------------------------------------------------------------------------------
+Endpoints: PATCH /api/v1/users/{user_id}/activate
+           PATCH /api/v1/users/{user_id}/deactivate
+Auth     : Bearer Access Token required (ADMIN role only)
+
+Sample Call:
+  curl -X PATCH http://localhost:8000/api/v1/users/2/deactivate \
+    -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIs..."
+
+Sample Success Response (200 OK):
+  {
+    "id": 2,
+    "name": "Priya Senior Manager",
+    "email": "pm@example.com",
+    "role": "PROJECT_MANAGER",
+    "is_active": false,
+    "must_change_password": false,
+    "has_recovery_code": true,
+    "created_at": "2026-12-14T11:00:00+00:00",
+    "updated_at": "2026-12-14T12:15:00+00:00",
+    "assignment": null
+  }
+
+Sample Failure Response:
+  400 Bad Request (Self-deactivation attempt):
+    {
+      "detail": "Admin cannot deactivate their own account."
+    }
+
+
+================================================================================
+PART 2: FRONTEND ARCHITECTURE & LINE-BASED FLOW DIAGRAMS
+================================================================================
+
+--------------------------------------------------------------------------------
+DIAGRAM 1: END-TO-END AXIOS INTERCEPTORS, _retry, AND HttpOnly COOKIE FLOW
+--------------------------------------------------------------------------------
+
+[React Component]
+  calls: apiRequest("GET", "users/", { params: { role: "ADMIN" }, authenticated: true })
+       |
+       v
+[apiRequest wrapper]
+  builds config object:
+  { method: "GET", url: "users/", data: null, params: { role: "ADMIN" }, skipAuth: false }
+       |
+       v
+[1. Axios Request Interceptor]  ---> receives `config`
+  checks: (accessToken && !config.skipAuth) -> TRUE
+  mutates: config.headers.Authorization = "Bearer <accessToken>"
+  returns: `config`
+       |
+       v
+[Browser Network Layer] ---> HTTP GET http://localhost:8000/api/v1/users/?role=ADMIN
+       |                     (Bearer header is used; cookie not needed here)
+       v
+[FastAPI Backend]
+  |-- Case A: Token valid ---> returns 200 OK + JSON list
+  |                              `---> [Response Interceptor Handler 1] passes `response` through
+  |                                      `---> apiRequest returns `response.data` to Component
+  |
+  `-- Case B: Token expired -> returns 401 Unauthorized
+                                 `---> [Response Interceptor Handler 2] receives `error`
+                                        |
+                                        |-- `req = error.config` (exact object from Step 1)
+                                        |-- Checks: status === 401 && !req._retry && !req.skipAuth -> TRUE
+                                        |-- Stamps: `req._retry = true` (mutates object in place)
+                                        |
+                                        v
+                                 [bootstrapSession()] ---> bare `axios.post("/auth/refresh", {}, { withCredentials: true })`
+                                        |
+                                        |-- Browser automatically attaches: `Cookie: refresh_token=<7-day-jwt>`
+                                        |-- FastAPI verifies cookie, rotates token in SQLite, calls `response.set_cookie(...)`
+                                        |-- FastAPI replies 200 OK with header:
+                                        |     `Set-Cookie: refresh_token=<new-jwt>; HttpOnly; Max-Age=604800; Path=/; SameSite=lax`
+                                        |-- Browser saves new cookie; JS saves new `access_token` in memory
+                                        |
+                                        v
+                                 [Replay: `return api(req)`]
+                                   |-- Sends the SAME `req` object (now carrying `req._retry = true`)
+                                   |-- Goes through [1. Request Interceptor] -> attaches NEW `Bearer <newAccessToken>`
+                                   |-- FastAPI returns 200 OK + JSON list
+                                   `-- If it STILL failed with 401: `!req._retry` is now FALSE -> stops loop & logs out!
+
+
+--------------------------------------------------------------------------------
+DIAGRAM 2: HOW `authenticated` AND `skipAuth` WORK HAND IN HAND
+--------------------------------------------------------------------------------
+
+====================================================================================================
+PATH A: PROTECTED ENDPOINT (e.g., GET /users/ or POST /auth/reset-password)
+====================================================================================================
+
+[Component]
+  calls: apiRequest("GET", "users/")   <-- `authenticated` omitted, so it defaults to `true`
+       |
+       v
+[apiRequest]
+  computes: skipAuth = !true  --->  skipAuth: false
+  calls: api.request({ method: "GET", url: "users/", skipAuth: false })
+       |
+       v
+[Request Interceptor]
+  checks: if (accessToken && !config.skipAuth)
+          ---> !false is TRUE  --->  attaches `Authorization: Bearer <accessToken>`
+       |
+       v
+[FastAPI Backend]
+  |-- 200 OK ---> returns JSON data directly to Component
+  `-- 401 Unauthorized (token expired)
+        |
+        v
+[Response Interceptor]
+  checks: if (status === 401 && !req._retry && !req.skipAuth)
+          ---> !false is TRUE  --->  calls bootstrapSession() -> gets new token -> replays api(req)
+
+
+====================================================================================================
+PATH B: PUBLIC ENDPOINT (e.g., POST /auth/login or POST /auth/forgot-password)
+====================================================================================================
+
+[Component]
+  calls: apiRequest("POST", "auth/login", { payload, authenticated: false })
+       |
+       v
+[apiRequest]
+  computes: skipAuth = !false  --->  skipAuth: true
+  calls: api.request({ method: "POST", url: "auth/login", data: payload, skipAuth: true })
+       |
+       v
+[Request Interceptor]
+  checks: if (accessToken && !config.skipAuth)
+          ---> !true is FALSE  --->  skips `Authorization` header completely
+       |
+       v
+[FastAPI Backend]
+  |-- 200 OK ---> returns TokenResponse to AuthLanding
+  `-- 401 Unauthorized (wrong email/password)
+        |
+        v
+[Response Interceptor]
+  checks: if (status === 401 && !req._retry && !req.skipAuth)
+          ---> !true is FALSE  --->  skips refresh logic completely!
+          ---> jumps straight to `Promise.reject(normalizeError(error))`
+          ---> AuthLanding catches "Invalid email or password." immediately
+
+
+--------------------------------------------------------------------------------
+DIAGRAM 3: `_retry` LIFECYCLE (INFINITE LOOP CIRCUIT BREAKER)
+--------------------------------------------------------------------------------
+
+First Attempt:
+  req = { method: "GET", url: "users/", skipAuth: false }
+  (req._retry is undefined)
+       |
+       v
+  FastAPI returns 401
+       |
+       v
+  Interceptor checks: (401 && !undefined && !false)  ---> TRUE
+       |
+       v
+  Stamps: req._retry = true
+       |
+       v
+  Calls bootstrapSession() ---> gets new token ---> replays api(req)
+
+Second Attempt (Worst-case: STILL returns 401):
+  req = { method: "GET", url: "users/", skipAuth: false, _retry: true }
+       |
+       v
+  FastAPI returns 401
+       |
+       v
+  Interceptor checks: (401 && !true && !false)       ---> FALSE
+       |
+       v
+  Skips refresh block ---> Rejects to normalizeError(error) ---> UI handles error cleanly
+
+
+--------------------------------------------------------------------------------
+DIAGRAM 4: SINGLE-FLIGHT `bootstrapPromise` LOCK (CONCURRENT 401 / RELOAD GUARD)
+--------------------------------------------------------------------------------
+
+Browser Reload (React StrictMode fires useEffect twice) OR 2 parallel 401s:
+  Caller 1 ---> bootstrapSession()
+                  |
+                  |-- bootstrapPromise is null -> creates POST /auth/refresh Promise
+                  |-- Stores in `bootstrapPromise`
+
+  Caller 2 ---> bootstrapSession() (arrives 1ms later)
+                  |
+                  |-- bootstrapPromise is NOT null -> awaits Caller 1's SAME Promise!
+                  |-- (Does NOT send a second /auth/refresh request!)
+
+  Server replies 200 OK with new access_token + rotated refresh_token cookie
+                  |
+                  |-- Both Caller 1 and Caller 2 receive the same `data.user`
+                  `-- .finally() resets `bootstrapPromise = null` for future refreshes
+
+
+--------------------------------------------------------------------------------
+END OF DOCUMENT
+--------------------------------------------------------------------------------
